@@ -13,6 +13,10 @@
 | `order/OrderService.java` | Second target: `placeOrder`, `cancelOrder`, `generateReport` |
 | `OrderController.java` | `POST /orders`, `DELETE /orders/{id}`, `GET /orders/report` |
 | `TrackTime.java` | Our own annotation, used by `@annotation(..)` |
+| `MorePointcutsAspect.java` | **16 more pointcuts** (M1–M16): one rule each |
+| `product/ProductService.java` | Methods with different shapes (args, return type, throws) |
+| `product/admin/ProductAdminService.java` | Sub-package class marked `@Audited` |
+| `ProductController.java` | One `/products` endpoint per method |
 | `pom.xml` | adds `spring-boot-starter-aspectj` (needed for `@Aspect`) |
 
 ## Vocabulary (see the comments in `MailAspect.java`)
@@ -76,6 +80,59 @@ Plus `@AfterReturning` (gets the return value), `@AfterThrowing` (gets the excep
 Run all checks: `./mvnw test` (`PointcutTypesTest` verifies each pointcut matches the right calls).
 
 > Not shown: `@target` and `@args`. In Spring Boot they try to match every bean (even Spring's own), so use `@within` and `args` instead.
+
+## Part 3: more pointcuts, one rule each (`MorePointcutsAspect.java`)
+
+### Read an `execution(..)` pattern
+```
+execution( [modifier]  RETURN-TYPE  PACKAGE.CLASS.METHOD( ARGUMENTS )  [throws X] )
+execution(  public     String       com.x.ProductService.getName()                )
+```
+| Symbol | Meaning | Example |
+|---|---|---|
+| `*` | any **one** thing | `*` return type, `get*` name, `(*)` exactly one argument |
+| `..` | any **number** | `(..)` zero or more args; `product..*` package **and** sub-packages |
+| `+` | the type **and all sub-types** | `MailSender+` = every class that implements `MailSender` |
+| `()` | **no** arguments | `*.*()` |
+
+### The 16 rules
+| Tag | Pointcut | Rule it teaches |
+|---|---|---|
+| M1 | `execution(* ..ProductService.*())` | `()` = no arguments |
+| M2 | `execution(* ..ProductService.*(*))` | `(*)` = exactly one argument |
+| M3 | `execution(* ..ProductService.*(String, ..))` | first argument is a String, then anything |
+| M4 | `execution(void com.example.jetmail.product..*.*(..))` | return type `void` |
+| M5 | `execution(java.util.List ...)` | return type `List` (use the full name) |
+| M6 | `execution(* ...get*(..))` | method name starts with `get` |
+| M7 | `execution(* ...*(..) throws ...ProductNotFoundException)` | method **declares** `throws X` |
+| M8 | `within(com.example.jetmail.product.*)` | **only** this package |
+| M9 | `within(com.example.jetmail.product..*)` | this package **+ sub-packages** |
+| M10 | `within(com.example.jetmail.product.ProductService)` | one exact class |
+| M11 | `execution(* com.example.jetmail.MailSender+.*(..))` | all implementations of an interface |
+| M12 | `@within(com.example.jetmail.product.Audited)` | class carries an annotation |
+| M13 | `bean(productService)` | exact bean name |
+| M14 | `within(..product..*) && !bean(productService)` | NOT a bean |
+| M15 | `args(String, double)` | runtime argument types |
+| M16 | `args(code, ..)` | read the first argument's **value** |
+
+### Which method matches which pointcut (✅ = matches)
+| Endpoint → method | M1 | M2 | M3 | M4 | M5 | M6 | M7 | M8 | M9 | M10 | M12 | M13 | M14 | M15 | M16 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `GET /products/name` → `getName()` | ✅ | | | | | ✅ | | ✅ | ✅ | ✅ | | ✅ | | | |
+| `GET /products/P1/stock` → `countStock(String)` | | ✅ | ✅ | | | | | ✅ | ✅ | ✅ | | ✅ | | | ✅ |
+| `PUT /products/P1/price?price=99.5` → `updatePrice(String,double)` | | | ✅ | ✅ | | | | ✅ | ✅ | ✅ | | ✅ | | ✅ | ✅ |
+| `GET /products` → `listAll()` | ✅ | | | | ✅ | | | ✅ | ✅ | ✅ | | ✅ | | | |
+| `DELETE /products/P1` → `deleteProduct(String)` | | ✅ | ✅ | ✅ | | | ✅ | ✅ | ✅ | ✅ | | ✅ | | | ✅ |
+| `POST /products/admin/reset` → `resetAll()` (sub-package, `@Audited`) | | | | ✅ | | | | | ✅ | | ✅ | | ✅ | | |
+
+M11 matches only `POST /mailer/send` (`MailChimpSender implements MailSender`).
+`DELETE /products/X` → **404** and `[AfterThrowing ProductNotFoundException]` (advice that catches **one** exception type).
+`MorePointcutsTest` checks this whole table automatically. (You will also see `[P10 @within(@Service)]` on product calls, because they are `@Service` classes too.)
+
+### ⚠️ The #1 AOP trap: calls inside the same class
+`GET /products/refresh` → `refresh()` calls `getName()` **internally**. The console shows `[business] getName()` but **no `[M6 name get*]`**.
+Why: advice lives in the Spring **proxy**. An internal `this.getName()` call never goes through the proxy, so no advice runs.
+Same reason: **private** methods and **final** methods are never advised.
 
 ## Things to notice
 - `MailChimpSender.sendMail` has **zero** logging/timing/validation code.
